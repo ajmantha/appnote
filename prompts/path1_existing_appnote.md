@@ -53,6 +53,41 @@ for img in images:
 
 This gives you the original high-res image (often 2000–5000px wide) without any page chrome.
 
+#### For vector block diagrams that are NOT embedded images:
+
+Some vendors (including Microchip) draw block diagrams as native PDF vector graphics rather than embedding a bitmap. `page.get_images(full=True)` returns nothing for these, and `extract_image` won't help. Render the page at high DPI, then crop to just the figure:
+
+```python
+page = doc[page_number]
+pix = page.get_pixmap(dpi=300)
+img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+crop = img.crop((x0, y0, x1, y1))   # bbox in rendered-page pixels
+```
+
+Measure the crop bbox once by saving a preview of the rendered page and eyeballing block coordinates. Keep the crop tight — exclude the figure caption ("Figure 5-1. Block Diagram"), any paragraph text above, and any heading immediately below.
+
+Your pipeline should accept both source kinds on the same slide type — e.g. `{"kind": "xref", "xref": N}` vs. `{"kind": "page_crop", "page": N, "bbox": (...), "dpi": 300}`. Downstream rendering (scaling, centering, highlight overlays) is identical once you have the base PIL image.
+
+#### Sub-segment highlights on extracted figures:
+
+One static image per narration paragraph is often too coarse. If the narration walks through a block diagram or kit photo ("HDMI feeds the RX IP… then RGB-to-YCbCr… then SDI TX out… PROC_SS manages this"), split the slide into sub-segments — each with its own short narration phrase and a rectangular highlight in source-image pixel coordinates:
+
+```python
+{
+    "type": "pdf_image",
+    "source": {"kind": "xref", "xref": 16},
+    "segments": [
+        {"narration": "HDMI source feeds the transceiver and RX IP.",
+         "bbox": (0, 200, 2225, 850)},
+        {"narration": "Video is converted from RGB to YCbCr.",
+         "bbox": (2300, 300, 2750, 610)},
+        ...
+    ],
+}
+```
+
+Each sub-segment becomes its own video clip (same base image, different highlighted region). Draw the highlight as a rectangle stroke **on the source image before scaling** so edges stay crisp on the final 1080p frame. Use the vendor accent color, stroke width ~0.7% of the longer side (min 6px). Use a slightly shorter audio pad between sub-segments (0.25s) than between distinct slides (0.7s) so sub-segments feel continuous.
+
 #### For text-heavy content (features, steps, procedures) — generate clean slides:
 
 Do NOT extract these pages. Instead, read the text content, distill it into bullet points or numbered steps, and render a clean Pillow slide with:
@@ -108,12 +143,12 @@ Use one of these (in order of quality for English technical content):
 
 1. **edge-tts** (free, Microsoft Neural voices) — best free option
    - Recommended voice: `en-US-AndrewMultilingualNeural` or `en-US-GuyNeural`
-   - Rate: `-5%` to `-10%` (slightly slower than default for clarity)
+   - Rate: `+5%` to `+10%` (slightly faster than default — technical content feels sluggish at the neutral rate, and viewers are watching to learn, not to be lulled)
 2. **ElevenLabs** (paid, highest quality)
 3. **Google Cloud TTS** (paid, WaveNet voices are good)
 4. **gTTS** (free, lower quality — last resort)
 
-Generate one audio file per slide. This gives you per-slide duration for video timing.
+Generate one audio file per **clip**, not per slide. A "clip" is one narration chunk + one still frame. Slides with sub-segment highlights produce multiple clips from a single slide definition — key them as `{slide_idx}_{sub_idx}` so filenames stay stable across re-runs and the TTS cache (skip-if-exists) keeps working.
 
 ### Step 5: Assemble Video with FFmpeg
 
@@ -156,29 +191,60 @@ Use Pillow to generate simple cards:
 - **End card**: "Get Started" + download URL + app note number
 - Keep it clean — no gradients, no clip art, no busy backgrounds
 
+### Step 7: Vendor Branding
+
+Every non-endcard frame should carry the vendor's branding — logo in the top-right, app note number in the bottom-right — so the video reads as an official-looking quick-start, not a random slideshow.
+
+- **Logo**: Extract once from page 1 of the PDF at high DPI (~8× for crisp downscaling). Auto-detect the top-right region, then post-process: white background → transparent, black text → white, vendor hex color preserved. Auto-crop to content bbox with a small padding, save as PNG with alpha. Reuse this asset across slides.
+- **Placement**: 48px tall, top-right, 40px margin. On title and end cards, scale larger (~90–110px tall) and center.
+- **Footer**: App note number ("Application Note AN6141") in a muted gray (#6E7890), bottom-right, 40px margin.
+- **Accent color**: Use the vendor's brand color everywhere accents appear — top bar, bullet markers, step number circles, highlight strokes. Microchip is `#E6002E`; AMD/Xilinx is `#E00000`; TI is `#CC092F`; Intel is `#0071C5`.
+
+Don't invent a logo or put branding on the title/endcard footer if the logo is already centered — one logo per frame, no duplication.
+
 ## Slide Type Reference
 
 | Slide type | Source | When to use |
 |------------|--------|-------------|
 | `title` | Generated (Pillow) | Always first |
 | `bullets` | Generated (Pillow) — text distilled from PDF | Features, requirements, supported configs |
-| `pdf_image` | Embedded image extracted from PDF via xref | Block diagrams, hardware photos, annotated figures |
+| `pdf_image` (xref) | Embedded image extracted from PDF via `extract_image(xref)` | Block diagrams and hardware photos stored as bitmaps |
+| `pdf_image` (page_crop) | PDF page rendered at high DPI + cropped | Vector block diagrams drawn natively in the PDF (no xref exists) |
 | `steps` | Generated (Pillow) — steps distilled from PDF | Programming procedures, setup steps, demo instructions |
 | `endcard` | Generated (Pillow) | Always last |
 
-**Rule of thumb**: If the PDF page is mostly a figure/photo, extract the embedded image. If the page is mostly text/instructions, generate a clean slide instead.
+**Rule of thumb**: If the PDF page is mostly a figure/photo, try `get_images()` first — if it returns an xref, extract. If it returns nothing (vector figure), fall back to `page_crop`. If the page is mostly text/instructions, generate a clean slide instead.
+
+## Per-Config Project Structure
+
+Design the generator to run any app note without code changes — put the per-app-note content (PDF path, SLIDES list, title text, endcard URL) in a config module and have the pipeline take a config name on the command line:
+
+```
+python3 generate_video.py configs.an6141
+python3 generate_video.py configs.an4053
+```
+
+Build artifacts go to `build/<config_name>/` so configs don't stomp each other's cached slides and TTS audio. The generator itself has no AN-specific logic.
 
 ## File Structure
 
 ```
 project/
-├── input.pdf                  # The app note
-├── generate_video.py          # The automation script
+├── input.pdf                     # The app note
+├── generate_video.py             # App-note-agnostic pipeline
+├── configs/
+│   ├── an6141.py                 # SLIDES, PDF_PATH, TITLE, ENDCARD
+│   └── an4053.py                 # same shape, different content
+├── assets/
+│   └── vendor_logo_dark_bg.png   # Extracted once, reused across all configs
+├── scripts/
+│   └── extract_logo.py           # One-shot helper, not part of the main run
 ├── build/
-│   ├── slides/                # Extracted + generated PNGs
-│   ├── audio/                 # TTS mp3 files (cached — delete to regenerate)
-│   └── seg_*.mp4              # Temporary segments (cleaned up after concat)
-└── output.mp4                 # Final video
+│   └── <config_name>/
+│       ├── slides/               # slide_{slide_idx}_{sub_idx}.png
+│       ├── audio/                # audio_{slide_idx}_{sub_idx}.mp3 (cached)
+│       └── seg_*.mp4             # Temporary segments
+└── AN6141_QuickStart.mp4         # Final video (filename from config)
 ```
 
 ## Key Technical Decisions

@@ -180,10 +180,10 @@ Alternative tools for more complex diagrams:
 ### Step 4: Generate TTS Audio
 
 - **edge-tts** with `en-US-AndrewMultilingualNeural` or `en-US-GuyNeural`
-- Rate: `-5%`
-- One file per narration segment
-- Output: `build/audio/audio_00.mp3`, `audio_01.mp3`, etc.
-- TTS files are cached — skip regeneration if file exists, delete `build/audio/` to force regenerate
+- Rate: `+5%` to `+10%` — slightly faster than neutral. Technical viewers are watching to learn, not to be lulled; default-rate narration feels sluggish on dense content.
+- One file per **clip** (narration chunk), not per slide. Slides with sub-segment highlights produce multiple clips.
+- Output: `build/audio/audio_{slide_idx}_{sub_idx}.mp3` — stable keys so the skip-if-exists cache survives config edits.
+- TTS files are cached — delete `build/audio/` to force regenerate.
 
 ### Step 5: Assemble Video
 
@@ -210,7 +210,17 @@ ffmpeg -f concat -safe 0 -i concat.txt -c:v libx264 -crf 22 -c:a aac output.mp4
 
 **Do NOT use Ken Burns / zoompan effects.** They make text blurry and look cheap on diagrams and bullet slides. Static, sharp slides are the professional choice for technical video.
 
-**Segment padding**: 0.8s silence after each segment (`apad=pad_dur=0.8`).
+**Segment padding**: 0.7s of silence after each top-level slide, 0.25s between sub-segments of the same slide (when a block diagram walks through regions with individual highlights). Shorter pads between sub-segments keep the narration feeling continuous while the highlight moves.
+
+### Step 6: Vendor Branding
+
+Even when you're generating everything from scratch, the video should carry consistent branding so it doesn't feel like a hobbyist deck:
+
+- **Logo**: top-right of every slide (48px tall, 40px margin). On title/endcard, scale larger (~90–110px) and center. Keep one transparent PNG in `assets/` and reuse.
+- **Footer**: e.g. "Application Note AN6141" or "Reference Design: <name>" in a muted gray (`#6E7890`), bottom-right, 40px margin.
+- **Accent color**: use the vendor's brand color everywhere accents appear — top bar, bullet markers, step-number circles, highlight strokes, block-diagram outlines. Microchip `#E6002E`; AMD/Xilinx `#E00000`; TI `#CC092F`; Intel `#0071C5`; NXP `#0066B3`.
+
+If a block-diagram block is being "discussed" in a sub-segment, draw a 6–12px accent-color rectangle outline around it on the source image before scaling. Same pattern as Path 1's sub-segment highlights.
 
 ## Visual Style Guide
 
@@ -271,10 +281,15 @@ System: `ffmpeg` (with libx264 and aac support)
 
 ```
 project/
-├── generate_video.py          # The automation script
+├── generate_video.py             # Topic-agnostic pipeline
+├── configs/
+│   └── <topic>.py                # SLIDES, TITLE, ENDCARD, FINAL_VIDEO
+├── assets/
+│   └── vendor_logo_dark_bg.png   # Reused across topics
 ├── build/
-│   ├── slides/                # Generated PNGs (slide_00.png, slide_01.png, ...)
-│   ├── audio/                 # TTS mp3 files (audio_00.mp3, audio_01.mp3, ...)
-│   └── seg_*.mp4              # Temporary segments (cleaned up after concat)
-└── output.mp4                 # Final video
+│   └── <config_name>/
+│       ├── slides/               # slide_{slide_idx}_{sub_idx}.png
+│       ├── audio/                # audio_{slide_idx}_{sub_idx}.mp3 (cached)
+│       └── seg_*.mp4             # Temporary segments
+└── <Topic>_QuickStart.mp4        # Final video (filename from config)
 ```
